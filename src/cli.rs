@@ -327,13 +327,17 @@ fn exec_download_file(url: &str, local: &str) -> i32 {
 /// directory. Mirrors `modeExec (DownloadDemoMode demo)`, including the known-demo list and the
 /// "Unknown demo" suggestion message.
 fn exec_download_demo(name: &str) -> i32 {
-    const KNOWN: [&str; 2] = ["gut-short", "ocean-short"];
+    const KNOWN: [&str; 3] = ["quickstart", "gut-short", "ocean-short"];
     if !KNOWN.contains(&name) {
-        // Reproduce the Haskell stderr block verbatim: red "Unknown demo", the suggestion message,
-        // an "Available demos are:" header, the tab-bulleted list, then a colour reset.
+        // Red "Unknown demo", the suggestion (if any) on its own line, an "Available demos are:"
+        // header, the tab-bulleted list, then a colour reset. (Haskell, and this build up to 1.6,
+        // ran the suggestion into the header line.)
         const RED: &str = "\u{1b}[31m";
         const RESET: &str = "\u{1b}[0m";
-        let suggestion = crate::suggestion::suggestion_message(name, &KNOWN);
+        let mut suggestion = crate::suggestion::suggestion_message(name, &KNOWN);
+        if !suggestion.is_empty() {
+            suggestion.push('\n');
+        }
         eprintln!("{RED}Unknown demo '{name}'.\n{suggestion}Available demos are:");
         for d in KNOWN {
             eprintln!("\t- {d}");
@@ -345,9 +349,7 @@ fn exec_download_demo(name: &str) -> i32 {
         report_fatal_error(&e);
         return 1;
     }
-    let base = crate::reference::download_base_url();
-    let base = base.trim_end_matches('/');
-    let url = format!("{base}/Demos/{name}.tar.gz");
+    let url = crate::reference::demo_url(&crate::reference::download_base_url(), name);
     match crate::reference::download_expand_tar(&url, std::path::Path::new(".")) {
         Ok(()) => {
             println!("\nDemo downloaded to {name}");

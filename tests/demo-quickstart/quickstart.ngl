@@ -1,0 +1,20 @@
+ngless "1.7"
+
+# One yeast RNA-seq sample (reads from ENA run ERR1778929), mapped to the yeast
+# genome and counted per gene.
+
+input = load_fastq_directory('ERR1778929')
+
+input = preprocess(input) using |read|:
+    read = substrim(read, min_quality=25)
+    if len(read) < 45:
+        discard
+
+mapped = map(input, fafile='reference/R64-1-1.fa.gz')
+
+counts = count(mapped,
+               gff_file='reference/R64-1-1.gtf.gz',
+               features=['gene'],
+               subfeatures=['gene_id'])
+
+write(counts, ofile='gene-counts.tsv')

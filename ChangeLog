@@ -6,6 +6,11 @@ Version 1.7.0 (unreleased) by luispedro
 	directory (`References/1.6/`) that no longer follows the script's
 	language version, so a new language version does not need a new copy
 	of the unchanged data on the download server.
+	* `--download-demo` downloads from a demo-data version directory
+	(`Demos/1.7/NAME.tar.gz`), so the demos can be updated for this version
+	while older versions keep downloading the unchanged archives (whose
+	scripts only run with them). New demo: `quickstart`. The "Unknown demo"
+	message puts its "did you mean" suggestion on its own line.
 	* Parse errors give the line and column where parsing failed, what was
 	expected there, and the offending source line with a caret (they used
 	to show only Rust debug output, such as `Some(Indent(6))`, located at

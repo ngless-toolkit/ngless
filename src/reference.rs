@@ -70,6 +70,20 @@ const fn bref(name: &'static str, alias: &'static str) -> BuiltinReference {
 /// version: bump it only when the builtin reference data itself changes and has been uploaded.
 pub const REFERENCE_DATA_VERSION: &str = "1.6";
 
+/// The version directory that demo datasets are downloaded from (see [`demo_url`]).
+///
+/// Up to NGLess 1.6, demos were downloaded from `<base>/Demos/<name>.tar.gz`. Those archives
+/// stay on the server unchanged for older versions, as their scripts do not run with newer
+/// ones. Like [`REFERENCE_DATA_VERSION`], this does not follow the language version: bump it only
+/// when new demo archives have been uploaded.
+pub const DEMO_DATA_VERSION: &str = "1.7";
+
+/// The URL of the demo dataset `name`: `<base>/Demos/<DEMO_DATA_VERSION>/<name>.tar.gz`.
+pub fn demo_url(base: &str, name: &str) -> String {
+    let base = base.trim_end_matches('/');
+    format!("{base}/Demos/{DEMO_DATA_VERSION}/{name}.tar.gz")
+}
+
 /// The download base URL (mirrors `nConfDownloadBaseURL`). It comes from the configuration file's
 /// `download-url` key (see `crate::configuration`); the `NGLESS_DOWNLOAD_BASE_URL` environment
 /// variable overrides it when set (a Rust-only convenience the Haskell build lacks).
@@ -915,6 +929,18 @@ pub fn data_directories() -> Vec<String> {
 mod tests {
     use super::*;
     use std::io::BufRead;
+
+    #[test]
+    fn demo_url_has_the_data_version() {
+        assert_eq!(
+            demo_url("https://example.org/", "quickstart"),
+            format!("https://example.org/Demos/{DEMO_DATA_VERSION}/quickstart.tar.gz")
+        );
+        assert_eq!(
+            demo_url("http://localhost:8000", "gut-short"),
+            format!("http://localhost:8000/Demos/{DEMO_DATA_VERSION}/gut-short.tar.gz")
+        );
+    }
 
     /// Serve `body` with the given HTTP status to each of `n` connections on a local port; returns
     /// the base URL.

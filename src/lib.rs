@@ -120,7 +120,8 @@ pub(crate) fn help_text() -> String {
          \n\
          Data management (these do not run a script):\n\
          \x20     --install-reference-data N Download and install a builtin reference\n\
-         \x20     --download-demo NAME       Download a demo dataset (gut-short, ocean-short)\n\
+         \x20     --download-demo NAME       Download a demo dataset: quickstart, gut-short or\n\
+         \x20                                ocean-short\n\
          \x20     --download-file            With --download-url URL --local-file PATH\n\
          \x20     --create-reference-pack    With --output-name, --genome-url and optionally\n\
          \x20                                --gtf-url and --functional-map-url\n\

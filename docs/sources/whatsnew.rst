@@ -157,6 +157,12 @@ refreshed well before they expire, carry an owner token so a process never
 removes another's lock, and a download checks it still holds its lock before
 installing.
 
+**Demos:** ``ngless --download-demo`` now downloads the demos from a directory
+for this version (``Demos/1.7/``), so they have been updated to run with it.
+Older versions keep downloading the previous archives, whose scripts only run
+with those versions. There is also a new, small demo, ``quickstart``: one yeast
+RNA-seq sample, mapped to the yeast genome and counted per gene.
+
 **Language:** the language now works as documented in a few places where it did
 not, and more mistakes are caught when the script is checked, before it runs
 (instead of failing with an internal error, possibly after hours of
