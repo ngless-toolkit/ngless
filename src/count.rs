@@ -6,7 +6,7 @@
 //! code is heavily threaded/streamed for performance; this port streams read groups serially
 //! (`perform_count` takes a lazy group iterator), which is deterministic and parity-preserving.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::compression;
 use crate::errors::{NgError, NgErrorType, NgResult};
@@ -678,7 +678,12 @@ fn load_annotators(opts: &CountOpts, sq_header: &[(String, i64)]) -> NgResult<Ve
         AnnotationMode::SeqName => Ok(vec![load_seqname(sq_header)]),
         AnnotationMode::Gff(path) => load_gff(path, opts),
         AnnotationMode::FunctionalMap(path) => {
-            let mut anns = load_functional_map(path, &opts.features)?;
+            // Only the reference's genes can be reached by a read, so only they are loaded: a
+            // gene catalog's map can cover far more genes than the reference (GMGC has a single
+            // map for all its subcatalogs). Without an `@SQ` header, every gene is loaded.
+            let genes: Option<HashSet<&str>> = (!sq_header.is_empty())
+                .then(|| sq_header.iter().map(|(name, _)| name.as_str()).collect());
+            let mut anns = load_functional_map(path, &opts.features, genes.as_ref())?;
             // The gene lengths, for the per-gene normalization (see `Annotator`).
             if needs_gene_lengths(opts) {
                 for ann in anns.iter_mut() {
@@ -750,6 +755,12 @@ fn read_map_header<R: std::io::BufRead>(mut reader: R, path: &str) -> NgResult<O
     }
 }
 
+/// The header line of the functional map at `path` (see [`read_map_header`]), reading only as far as
+/// it.
+pub fn functional_map_header(path: &str) -> NgResult<Option<String>> {
+    read_map_header(compression::open_read(path)?, path)
+}
+
 /// Check that every requested feature is a column of the functional map at `path` (mirrors the
 /// functional-map branch of `executeCountCheck`). Used by the IO-validation pass to report a
 /// missing-feature error *before* the script runs. The header line is split on tabs and compared
@@ -757,7 +768,7 @@ fn read_map_header<R: std::io::BufRead>(mut reader: R, path: &str) -> NgResult<O
 pub fn check_functional_features(path: &str, features: &[String], lno: usize) -> NgResult<()> {
     // Only the header is needed: stop reading there rather than decompressing the whole map
     // (which can be several GB for a gene catalog).
-    let header = read_map_header(compression::open_read(path)?, path)?;
+    let header = functional_map_header(path)?;
     let columns: Vec<&str> = match &header {
         Some(h) => h.split('\t').collect(),
         None => Vec::new(),
@@ -793,28 +804,44 @@ pub fn check_functional_features(path: &str, features: &[String], lno: usize) ->
 
 /// Load a MOCAT-style functional map (`loadFunctionalMap`): one annotator per requested feature
 /// column, sorted by tag. With a single requested feature the tag is empty (no `feature:` prefix).
-fn load_functional_map(path: &str, features: &[String]) -> NgResult<Vec<Annotator>> {
+///
+/// The map is streamed a line at a time, so that memory use follows what is kept rather than the
+/// size of the file. When `genes` is given, only those genes are kept (see [`load_annotators`]).
+/// The feature names of the other genes are still kept, so the output, which lists every feature
+/// (with 0 for those no read reached), is the same as when every gene is loaded.
+fn load_functional_map(
+    path: &str,
+    features: &[String],
+    genes: Option<&HashSet<&str>>,
+) -> NgResult<Vec<Annotator>> {
     if features.is_empty() {
         return Err(NgError::new(
             NgErrorType::ScriptError,
             format!("Loading annotation file '{path}' but no features requested."),
         ));
     }
-    let text = compression::read_to_string(path)?;
-    let lines: Vec<&str> = text.lines().collect();
+    let mut reader = compression::open_read(path)?;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut lno = 0usize;
     // The header is the last leading comment line, or the first line if there are no comments.
-    let mut first_data = 0;
-    while first_data < lines.len() && is_comment(lines[first_data]) {
-        first_data += 1;
+    // With leading comments, the first line after them is already the first data line.
+    let mut header: Option<String> = None;
+    let mut first_data: Option<String> = None;
+    while read_map_line(&mut reader, &mut buf, path)? {
+        lno += 1;
+        let line = map_line_str(&buf, path, lno)?;
+        if is_comment(line) {
+            header = Some(line.to_string());
+            continue;
+        }
+        if header.is_none() {
+            header = Some(line.to_string());
+        } else {
+            first_data = Some(line.to_string());
+        }
+        break;
     }
-    let (header_idx, data_start) = if first_data == 0 {
-        (0, 1)
-    } else {
-        (first_data - 1, first_data)
-    };
-    let header = lines
-        .get(header_idx)
-        .ok_or_else(|| data_error(format!("Empty map file: {path}")))?;
+    let header = header.ok_or_else(|| data_error(format!("Empty map file: {path}")))?;
     // Drop the first column (gene name); the rest are feature columns.
     let columns: Vec<&str> = header.split('\t').skip(1).collect();
     let col_index: HashMap<&str, usize> =
@@ -840,27 +867,81 @@ fn load_functional_map(path: &str, features: &[String]) -> NgResult<Vec<Annotato
         .map(|(_, name)| GeneMapBuilder::new(if single { String::new() } else { name.clone() }))
         .collect();
 
-    for line in &lines[data_start..] {
-        if line.is_empty() {
-            continue;
-        }
-        let mut fields = line.split('\t');
-        let gene = fields.next().unwrap_or("");
-        let values: Vec<&str> = fields.collect();
-        for (bi, (ci, _)) in requested.iter().enumerate() {
-            let raw = values.get(*ci).copied().unwrap_or("");
-            let feats: Vec<&str> = if raw.is_empty() {
-                Vec::new()
-            } else {
-                raw.split(|c| c == ',' || c == '|').collect()
-            };
-            builders[bi].insert(gene, &feats);
-        }
+    if let Some(line) = first_data {
+        add_map_line(&line, &requested, &mut builders, genes);
+    }
+    while read_map_line(&mut reader, &mut buf, path)? {
+        lno += 1;
+        add_map_line(
+            map_line_str(&buf, path, lno)?,
+            &requested,
+            &mut builders,
+            genes,
+        );
     }
 
     let mut anns: Vec<Annotator> = builders.into_iter().map(|b| b.finish()).collect();
     anns.sort_by(|a, b| annotator_tag(a).cmp(annotator_tag(b)));
     Ok(anns)
+}
+
+/// Read the next line of a functional map into `buf`, without its line ending (stripped as by
+/// [`str::lines`]). `false` at the end of the file.
+fn read_map_line(
+    reader: &mut dyn std::io::BufRead,
+    buf: &mut Vec<u8>,
+    path: &str,
+) -> NgResult<bool> {
+    buf.clear();
+    let n = reader
+        .read_until(b'\n', buf)
+        .map_err(|e| data_error(format!("Error reading map file {path}: {e}")))?;
+    if n == 0 {
+        return Ok(false);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    Ok(true)
+}
+
+fn map_line_str<'a>(buf: &'a [u8], path: &str, lno: usize) -> NgResult<&'a str> {
+    std::str::from_utf8(buf)
+        .map_err(|e| data_error(format!("File {path} is not valid UTF-8 (line {lno}): {e}")))
+}
+
+/// Add one data line of a functional map to the per-column `builders` (one per `requested`
+/// column). A gene not in `genes` only contributes its feature names. Empty lines are skipped.
+fn add_map_line(
+    line: &str,
+    requested: &[(usize, String)],
+    builders: &mut [GeneMapBuilder],
+    genes: Option<&HashSet<&str>>,
+) {
+    if line.is_empty() {
+        return;
+    }
+    let mut fields = line.split('\t');
+    let gene = fields.next().unwrap_or("");
+    let keep = genes.map_or(true, |g| g.contains(gene));
+    let values: Vec<&str> = fields.collect();
+    for (builder, (ci, _)) in builders.iter_mut().zip(requested) {
+        let raw = values.get(*ci).copied().unwrap_or("");
+        let feats = raw
+            .split(|c| c == ',' || c == '|')
+            .filter(|_| !raw.is_empty());
+        if keep {
+            let feats: Vec<&str> = feats.collect();
+            builder.insert(gene, &feats);
+        } else {
+            for f in feats {
+                builder.intern(f);
+            }
+        }
+    }
 }
 
 fn annotator_tag(a: &Annotator) -> &str {
@@ -887,19 +968,20 @@ impl GeneMapBuilder {
         }
     }
 
-    fn insert(&mut self, gene: &str, feats: &[&str]) {
-        let mut ids: Vec<usize> = Vec::with_capacity(feats.len());
-        for f in feats {
-            let id = match self.name2id.get(*f) {
-                Some(&id) => id,
-                None => {
-                    let id = self.name2id.len();
-                    self.name2id.insert((*f).to_string(), id);
-                    id
-                }
-            };
-            ids.push(id);
+    /// The first-come id of feature `name`, adding it if it is new.
+    fn intern(&mut self, name: &str) -> usize {
+        match self.name2id.get(name) {
+            Some(&id) => id,
+            None => {
+                let id = self.name2id.len();
+                self.name2id.insert(name.to_string(), id);
+                id
+            }
         }
+    }
+
+    fn insert(&mut self, gene: &str, feats: &[&str]) {
+        let ids: Vec<usize> = feats.iter().map(|f| self.intern(f)).collect();
         // The gene's id list overwrites any previous occurrence (mirrors `M.insert`).
         self.gene2feats.insert(gene.to_string(), ids);
     }
@@ -1673,6 +1755,112 @@ mod tests {
             MMMethod::CountAll,
         );
         assert_eq!(raw.unwrap(), "\ts\n-1\t0\nF1\t1\n");
+    }
+
+    /// Load a functional map from `text` (written to a temporary directory named after
+    /// `test_name`), returning each annotator's tag, gene names (sorted) and feature names.
+    fn load_map_text(
+        test_name: &str,
+        text: &[u8],
+        features: &[&str],
+        genes: Option<&[&str]>,
+    ) -> NgResult<Vec<(String, Vec<String>, Vec<String>)>> {
+        let dir = std::env::temp_dir().join(format!(
+            "ngless-count-map-test-{}-{test_name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("genes.map");
+        std::fs::write(&path, text).unwrap();
+        let features: Vec<String> = features.iter().map(|f| f.to_string()).collect();
+        let genes: Option<HashSet<&str>> = genes.map(|g| g.iter().copied().collect());
+        let anns = load_functional_map(&path.to_string_lossy(), &features, genes.as_ref());
+        std::fs::remove_dir_all(&dir).unwrap();
+        Ok(anns?
+            .into_iter()
+            .map(|a| match a {
+                Annotator::GeneMap {
+                    tag,
+                    gene2feats,
+                    names,
+                } => {
+                    let mut gs: Vec<String> = gene2feats.into_keys().collect();
+                    gs.sort();
+                    (tag, gs, names)
+                }
+                _ => unreachable!(),
+            })
+            .collect())
+    }
+
+    // Only the given genes are loaded, but the features of the others are still listed (and so
+    // still reported, with 0).
+    #[test]
+    fn functional_map_loads_only_reference_genes() {
+        let map = b"# emapper\n#query\tko\tog\ng1\tK1\tO1\ng2\tK2,K3\tO2\ng3\tK1|K4\t\n";
+        let anns = load_map_text("subset", map, &["ko"], Some(&["g1", "g3", "gX"])).unwrap();
+        assert_eq!(
+            anns,
+            vec![(
+                String::new(),
+                vec!["g1".to_string(), "g3".to_string()],
+                vec!["K1".into(), "K2".into(), "K3".into(), "K4".into()]
+            )]
+        );
+        let all = load_map_text("all", map, &["og", "ko"], None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].0, "ko");
+        assert_eq!(all[0].1, vec!["g1", "g2", "g3"]);
+        assert_eq!(all[1].0, "og");
+        assert_eq!(all[1].2, vec!["O1", "O2"]);
+    }
+
+    // Header detection, line endings and empty lines, as when the whole file was read at once.
+    #[test]
+    fn functional_map_header_and_line_endings() {
+        // No leading comment: the first line is the header (even if it starts the data).
+        let anns = load_map_text("crlf", b"gene\tko\r\ng1\tK1\r\n\r\ng2\tK2", &["ko"], None);
+        let anns = anns.unwrap();
+        assert_eq!(anns[0].1, vec!["g1", "g2"]);
+        assert_eq!(anns[0].2, vec!["K1", "K2"]);
+        // A leading comment: the line right after it is data.
+        let anns = load_map_text("comment", b"#gene\tko\ng1\tK1\n", &["ko"], None).unwrap();
+        assert_eq!(anns[0].1, vec!["g1"]);
+        // Only comments: no genes, no features.
+        let anns = load_map_text("only-comments", b"# x\n#gene\tko\n", &["ko"], None).unwrap();
+        assert!(anns[0].1.is_empty() && anns[0].2.is_empty());
+        assert!(load_map_text("empty", b"", &["ko"], None).is_err());
+        assert!(load_map_text("missing", b"#gene\tko\n", &["cog"], None).is_err());
+    }
+
+    #[test]
+    fn functional_map_invalid_utf8_names_the_line() {
+        let mut map = b"#gene\tko\ng1\tK1\n".to_vec();
+        map.extend_from_slice(&[b'g', 0xff, b'\t', b'K', b'\n']);
+        let err = load_map_text("utf8", &map, &["ko"], None).unwrap_err();
+        assert!(err.message.contains("line 3"), "{}", err.message);
+    }
+
+    // Loading only the reference's genes does not change the counts.
+    #[test]
+    fn functional_map_reference_genes_give_the_same_counts() {
+        let (header, groups, _) = two_feature_case();
+        let map = "#gene\tko\ng0\tF9\ng1\tF1\ng2\tF1\ngX\tF1,F8\ng3\tF2\n";
+        for (norm, mm) in [
+            (NMode::Raw, MMMethod::CountAll),
+            (NMode::Scaled, MMMethod::Dist1),
+            (NMode::Fpkm, MMMethod::OneOverN),
+        ] {
+            let with_header =
+                count_functional("ref-genes", map, &header, &groups, norm, mm).unwrap();
+            // Pretend the header has extra genes: every gene of the map is loaded.
+            let mut full = header.clone();
+            full.push(("g0".into(), 100));
+            full.push(("gX".into(), 100));
+            let all_genes = count_functional("all-genes", map, &full, &groups, norm, mm).unwrap();
+            assert_eq!(with_header, all_genes);
+            assert!(with_header.contains("F8\t0\n") && with_header.contains("F9\t0\n"));
+        }
     }
 
     fn header_of(text: &str) -> Option<String> {

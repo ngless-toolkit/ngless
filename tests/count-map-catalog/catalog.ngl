@@ -1,0 +1,14 @@
+ngless '1.7'
+mapped = samfile('catalog.sam')
+
+# A gene catalog's functional map covers more genes than the reference mapped to (as GMGC's
+# whole-catalog map does for its subcatalogs). Only the reference's genes are loaded, but every
+# feature in the map is still reported, with 0 when no read reached it (K8, K9, OG7, OG8, OG9).
+write(count(mapped, features=['KEGG_ko'], functional_map='catalog.map.gz', multiple={all1}),
+      ofile='output.ko.raw.txt')
+write(count(mapped, features=['KEGG_ko', 'eggNOG_OGs'], functional_map='catalog.map.gz',
+            multiple={dist1}, normalization={scaled}),
+      ofile='output.ko.ogs.scaled.txt')
+write(count(mapped, features=['eggNOG_OGs'], functional_map='catalog.map.gz', multiple={1overN},
+            discard_zeros=True),
+      ofile='output.ogs.nozeros.txt')

@@ -177,6 +177,13 @@ Version 1.7.0 (unreleased) by luispedro
 	* Checking a `count()` call that uses a `functional_map` (done before the
 	script runs, to report missing feature columns early) now reads only the
 	map's header instead of decompressing the whole file.
+	* `count()` with a `functional_map` streams the map and keeps only the genes
+	in the mapped reference's `@SQ` header, instead of reading the whole file
+	into memory. Every feature in the map is still reported, so the output is
+	the same. This makes a catalog-wide map usable with a subcatalog (GMGC has
+	one map for all its subcatalogs). On a 5M-gene map (0.9 GB) counted against
+	100 genes, `KEGG_ko` went from 2.1 GB and 36s to 30 MB and 2.5s. The check
+	done when `count()` runs also read the whole map just for its header.
 	* `--subsample` now streams each input FASTQ file and stops reading once it
 	has the sample (at most 25,000 reads), instead of loading the whole file into
 	memory: on a 1.5 GB gzipped sample, 20s and 5.3 GB of memory went to 0.1s and

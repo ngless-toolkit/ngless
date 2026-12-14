@@ -1,0 +1,7 @@
+	catalog.sam
+-1	1
+K1	3
+K2	1
+K3	1
+K8	0
+K9	0

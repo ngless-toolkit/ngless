@@ -20,6 +20,13 @@ stream it instead.
 * Checking that the ``features`` requested from a ``functional_map`` exist
   (done before the script runs) now reads only the header of the map, instead of
   decompressing the whole file.
+* ``count`` with a ``functional_map`` no longer reads the whole map into memory.
+  It streams the file and keeps only the genes in the reference that the reads
+  were mapped to, so a map that covers a whole gene catalog can be used with a
+  subcatalog: GMGC has one map for all of its subcatalogs. Every feature in the
+  map is still reported, so the output is the same. On a map of 5 million genes
+  counted against 100 of them, counting ``KEGG_ko`` went from 36 seconds and 2.1
+  GB of memory to 2.5 seconds and 30 MB.
 * ``--subsample`` no longer loads each input FASTQ file into memory: it reads
   only as far as needed for the sample (at most 25,000 reads per file). On a
   1.5 GB gzipped file, this went from 20 seconds and 5.3 GB of memory to 0.1

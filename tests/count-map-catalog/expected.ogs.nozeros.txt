@@ -1,0 +1,4 @@
+	catalog.sam
+-1	2
+OG1@NOG	1.5
+OG2@bactNOG	1.5

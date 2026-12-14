@@ -488,24 +488,10 @@ fn execute_count_check(args: &[(String, NGLessObject)]) -> NgResult<NGLessObject
 /// Read the header columns of a MOCAT-style functional map: the last of the leading comment lines,
 /// or the first line when there is none (mirrors `lastCommentOrHeader fname True`), split on tabs.
 /// Unlike [`crate::count`]'s loader, the first (gene-name) column is kept, matching Haskell's
-/// `B8.split '\t'` over the whole line.
+/// `B8.split '\t'` over the whole line. Only the header is read, not the whole map (which can be
+/// tens of GB for a gene catalog).
 fn functional_map_header_columns(path: &str) -> NgResult<Vec<String>> {
-    let text = crate::compression::read_to_string(path)?;
-    let is_comment = |line: &str| line.is_empty() || line.starts_with('#');
-    let mut header: Option<&str> = None;
-    for line in text.lines() {
-        match header {
-            None => {
-                header = Some(line);
-                if !is_comment(line) {
-                    break;
-                }
-            }
-            Some(_) if is_comment(line) => header = Some(line),
-            Some(_) => break,
-        }
-    }
-    Ok(header
+    Ok(crate::count::functional_map_header(path)?
         .map(|h| h.split('\t').map(str::to_string).collect())
         .unwrap_or_default())
 }
